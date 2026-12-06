@@ -271,3 +271,52 @@ fn tick_conversion() {
     };
     assert_eq!(ticks.to_microseconds(3), 1);
 }
+
+struct FixedClock {
+    times: std::vec::IntoIter<u64>,
+}
+
+impl FixedClock {
+    fn new(times: Vec<u64>) -> Self {
+        Self {
+            times: times.into_iter(),
+        }
+    }
+}
+
+impl TimestampSource for FixedClock {
+    fn now_microseconds(&mut self) -> u64 {
+        self.times.next().expect("all clock reads are planned")
+    }
+}
+
+#[test]
+fn local_timestamp_anchor_handles_fixed_clock_jumps() {
+    // The clock moves backwards and then makes a bounded forward jump. The anchor keeps
+    // callback timestamps and their deltas monotonic while preserving that bound.
+    let clock = FixedClock::new(vec![100, 110, 105, 120, 200]);
+    let mut anchor = TimestampAnchor::new(clock);
+
+    let timestamps: Vec<u64> = (0..4).map(|_| anchor.elapsed_microseconds()).collect();
+
+    assert_eq!(timestamps, vec![10, 10, 20, 100]);
+    assert!(timestamps.windows(2).all(|pair| pair[0] <= pair[1]));
+    assert!(timestamps.windows(2).all(|pair| pair[1] - pair[0] <= 80));
+    let deltas: Vec<u64> = timestamps
+        .windows(2)
+        .map(|pair| pair[1] - pair[0])
+        .collect();
+    assert_eq!(deltas, vec![0, 10, 80]);
+    assert!(deltas.windows(2).all(|pair| pair[0] <= pair[1]));
+}
+
+#[test]
+fn timestamp_anchor_is_rebased_after_reconnection() {
+    let clock = FixedClock::new(vec![100, 120, 500, 505, 510]);
+    let mut anchor = TimestampAnchor::new(clock);
+
+    assert_eq!(anchor.elapsed_microseconds(), 20);
+    anchor.reanchor();
+    assert_eq!(anchor.anchor_microseconds, 500);
+    assert_eq!(anchor.elapsed_microseconds(), 25);
+}

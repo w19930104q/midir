@@ -27,13 +27,13 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use log::{error, info, warn};
-use windows_core::{Ref, HSTRING};
+use windows_core::{IInspectable, Ref, HSTRING};
 
 use self::bindings::Windows::Devices::Midi2::Enumeration::Legacy::MidiLegacyPortDeviceInformation;
 use self::bindings::Windows::Devices::Midi2::Enumeration::Midi1PortFlow;
 use self::bindings::Windows::Devices::Midi2::{
-    IMidiMessageReceivedEventSource, MidiApi, MidiClock, MidiEndpointConnection,
-    MidiMessageReceivedEventArgs, MidiSendMessageResults, MidiSession,
+    IMidiEndpointConnectionSource, IMidiMessageReceivedEventSource, MidiApi, MidiClock,
+    MidiEndpointConnection, MidiMessageReceivedEventArgs, MidiSendMessageResults, MidiSession,
 };
 use self::bindings::Windows::Foundation::TypedEventHandler;
 use self::ump::{BytesToUmp, Ump, UmpToBytes};
@@ -134,6 +134,65 @@ impl TickConverter {
     }
 }
 
+trait TimestampSource {
+    fn now_microseconds(&mut self) -> u64;
+}
+
+struct MidiTimestampSource {
+    ticks: TickConverter,
+}
+
+impl MidiTimestampSource {
+    fn new() -> Self {
+        Self {
+            ticks: TickConverter::new(),
+        }
+    }
+}
+
+impl TimestampSource for MidiTimestampSource {
+    fn now_microseconds(&mut self) -> u64 {
+        let now = MidiClock::Now().unwrap_or(0);
+        self.ticks.to_microseconds(now)
+    }
+}
+
+/// Elapsed microseconds measured from one local clock. Both the anchor and every callback
+/// timestamp use the same `TimestampSource`, so timestamps supplied by an intermediate device
+/// cannot accumulate into the result.
+struct TimestampAnchor<C: TimestampSource> {
+    clock: C,
+    anchor_microseconds: u64,
+    elapsed_microseconds: u64,
+    baseline_microseconds: u64,
+}
+
+impl<C: TimestampSource> TimestampAnchor<C> {
+    fn new(mut clock: C) -> Self {
+        let anchor_microseconds = clock.now_microseconds();
+        Self {
+            clock,
+            anchor_microseconds,
+            elapsed_microseconds: 0,
+            baseline_microseconds: 0,
+        }
+    }
+
+    fn elapsed_microseconds(&mut self) -> u64 {
+        let now = self.clock.now_microseconds().max(self.anchor_microseconds);
+        self.elapsed_microseconds = self
+            .baseline_microseconds
+            .saturating_add(now.saturating_sub(self.anchor_microseconds))
+            .max(self.elapsed_microseconds);
+        self.elapsed_microseconds
+    }
+
+    fn reanchor(&mut self) {
+        self.anchor_microseconds = self.clock.now_microseconds();
+        self.baseline_microseconds = self.elapsed_microseconds;
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Shared session and connections
 // ---------------------------------------------------------------------------------------------
@@ -165,13 +224,13 @@ impl ConnectionLease {
     /// Gets or opens the connection to an endpoint. `before_open` runs before a new connection
     /// is opened, and right away for one that is already open, so that an input handler is
     /// in place before the first message can arrive.
-    fn acquire<F>(
+    fn acquire<F, R>(
         client_name: &str,
         endpoint_device_id: &HSTRING,
         before_open: F,
-    ) -> Result<(ConnectionLease, i64), &'static str>
+    ) -> Result<(ConnectionLease, R), &'static str>
     where
-        F: FnOnce(&MidiEndpointConnection) -> Result<i64, &'static str>,
+        F: FnOnce(&MidiEndpointConnection) -> Result<R, &'static str>,
     {
         let key = connection_key(endpoint_device_id);
         let mut guard = SHARED.lock().unwrap_or_else(|e| e.into_inner());
@@ -369,10 +428,11 @@ impl MidiInput {
     where
         F: FnMut(u64, &[u8], &mut T) + Send + 'static,
     {
+        let timestamp = Arc::new(Mutex::new(TimestampAnchor::new(MidiTimestampSource::new())));
         let handler_data = Arc::new(Mutex::new(HandlerData {
             ignore_flags: self.ignore_flags,
             decoder: UmpToBytes::new(port.group),
-            ticks: TickConverter::new(),
+            timestamp: timestamp.clone(),
             callback: Box::new(callback),
             user_data: Some(data),
         }));
@@ -396,11 +456,42 @@ impl MidiInput {
             },
         );
 
+        let reconnect_timestamp = timestamp.clone();
+        let reconnect_handler =
+            TypedEventHandler::<IMidiEndpointConnectionSource, IInspectable>::new(
+                move |_sender, _args: Ref<'_, IInspectable>| {
+                    let reanchored = catch_unwind(AssertUnwindSafe(|| {
+                        let mut timestamp = reconnect_timestamp
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        timestamp.reanchor();
+                    }));
+                    if reanchored.is_err() {
+                        error!("Re-anchoring MIDI input timestamps panicked");
+                    }
+                    Ok(())
+                },
+            );
+
         let acquired = ConnectionLease::acquire(&self.client_name, &port.endpoint_device_id, |c| {
-            c.MessageReceived(&handler)
-                .map_err(|_| "could not listen for messages from the endpoint")
+            let message_token = c
+                .MessageReceived(&handler)
+                .map_err(|_| "could not listen for messages from the endpoint")?;
+            match c.EndpointDeviceReconnected(&reconnect_handler) {
+                Ok(reconnect_token) => Ok(EventTokens {
+                    message: message_token,
+                    reconnect: reconnect_token,
+                }),
+                Err(error) => {
+                    if let Err(remove_error) = c.RemoveMessageReceived(message_token) {
+                        warn!("Removing a MIDI input handler failed: {remove_error:?}");
+                    }
+                    error!("Could not listen for MIDI endpoint reconnection: {error:?}");
+                    Err("could not listen for endpoint reconnection")
+                }
+            }
         });
-        let (lease, token) = match acquired {
+        let (lease, tokens) = match acquired {
             Ok(acquired) => acquired,
             Err(msg) => return Err(ConnectError::other(msg, self)),
         };
@@ -409,7 +500,7 @@ impl MidiInput {
             client_name: self.client_name,
             registration: EventRegistration {
                 connection: lease.connection.clone(),
-                token,
+                tokens,
             },
             lease,
             handler_data,
@@ -424,9 +515,15 @@ type InputCallback<T> = Box<dyn FnMut(u64, &[u8], &mut T) + Send>;
 struct HandlerData<T> {
     ignore_flags: Ignore,
     decoder: UmpToBytes,
-    ticks: TickConverter,
+    timestamp: Arc<Mutex<TimestampAnchor<MidiTimestampSource>>>,
     callback: InputCallback<T>,
     user_data: Option<T>,
+}
+
+#[derive(Clone, Copy)]
+struct EventTokens {
+    message: i64,
+    reconnect: i64,
 }
 
 fn is_ignored(ignore: Ignore, message: &[u8]) -> bool {
@@ -446,8 +543,6 @@ fn handle_input<T>(args: &MidiMessageReceivedEventArgs, handler_data: &Mutex<Han
     if count == 0 {
         return;
     }
-    let timestamp = args.Timestamp();
-
     let mut guard = match handler_data.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
@@ -455,7 +550,7 @@ fn handle_input<T>(args: &MidiMessageReceivedEventArgs, handler_data: &Mutex<Han
     let HandlerData {
         ignore_flags,
         decoder,
-        ticks,
+        timestamp,
         callback,
         user_data,
     } = &mut *guard;
@@ -464,7 +559,8 @@ fn handle_input<T>(args: &MidiMessageReceivedEventArgs, handler_data: &Mutex<Han
         return;
     };
     let ignore = *ignore_flags;
-    let microseconds = ticks.to_microseconds(timestamp);
+    let mut timestamp = timestamp.lock().unwrap_or_else(|e| e.into_inner());
+    let microseconds = timestamp.elapsed_microseconds();
 
     decoder.decode(&words[..count], |message| {
         if is_ignored(ignore, message) {
@@ -482,12 +578,18 @@ fn handle_input<T>(args: &MidiMessageReceivedEventArgs, handler_data: &Mutex<Han
 /// Removes the input handler when dropped.
 struct EventRegistration {
     connection: MidiEndpointConnection,
-    token: i64,
+    tokens: EventTokens,
 }
 
 impl Drop for EventRegistration {
     fn drop(&mut self) {
-        if let Err(e) = self.connection.RemoveMessageReceived(self.token) {
+        if let Err(e) = self
+            .connection
+            .RemoveEndpointDeviceReconnected(self.tokens.reconnect)
+        {
+            warn!("Removing a MIDI endpoint reconnection handler failed: {e:?}");
+        }
+        if let Err(e) = self.connection.RemoveMessageReceived(self.tokens.message) {
             warn!("Removing a MIDI input handler failed: {e:?}");
         }
     }
