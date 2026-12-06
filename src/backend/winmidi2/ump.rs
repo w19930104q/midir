@@ -77,7 +77,9 @@ fn is_realtime(byte: u8) -> bool {
 /// Converts MIDI 1.0 bytes, as passed to `MidiOutputConnection::send`, into UMPs for one group.
 ///
 /// State is kept between calls, so a SysEx message may be split over several `send` calls,
-/// and running status carries over.
+/// and running status carries over. Realtime bytes are independent messages and may be
+/// interleaved with the data bytes of another MIDI 1.0 message; they are emitted in the order
+/// in which the byte stream reaches them.
 pub struct BytesToUmp {
     group: u32,
     running_status: Option<u8>,
@@ -145,7 +147,7 @@ impl BytesToUmp {
                 continue;
             }
 
-            let (status, data_start) = if byte >= 0x80 {
+            let (status, mut data_index) = if byte >= 0x80 {
                 (byte, i + 1)
             } else {
                 match self.running_status {
@@ -154,31 +156,42 @@ impl BytesToUmp {
                 }
             };
 
-            let count = match data_byte_count(status) {
+            let data_count = match data_byte_count(status) {
                 Some(count) => count,
                 None => return Err("status byte that cannot be sent on its own"),
             };
-            if data_start + count > bytes.len() {
-                return Err("message is missing data bytes");
+            let mut data = [0u8; 2];
+            let mut data_len = 0;
+            while data_len < data_count {
+                if data_index >= bytes.len() {
+                    return Err("message is missing data bytes");
+                }
+                let data_byte = bytes[data_index];
+                data_index += 1;
+
+                if data_byte < 0x80 {
+                    data[data_len] = data_byte;
+                    data_len += 1;
+                } else if is_realtime(data_byte) {
+                    // Realtime messages can be inserted between the data bytes of another
+                    // message. Emit the independent UMP now so packet order follows the stream.
+                    out.push(self.system_message(data_byte, 0, 0));
+                } else {
+                    return Err("message is missing data bytes");
+                }
             }
-            let data = &bytes[data_start..data_start + count];
-            if data.iter().any(|&b| b >= 0x80) {
-                return Err("message is missing data bytes");
-            }
-            let d1 = data.first().copied().unwrap_or(0);
-            let d2 = data.get(1).copied().unwrap_or(0);
 
             if status < 0xF0 {
                 self.running_status = Some(status);
-                out.push(self.channel_voice_message(status, d1, d2));
+                out.push(self.channel_voice_message(status, data[0], data[1]));
             } else {
                 if !is_realtime(status) {
                     // System Common messages cancel running status.
                     self.running_status = None;
                 }
-                out.push(self.system_message(status, d1, d2));
+                out.push(self.system_message(status, data[0], data[1]));
             }
-            i = data_start + count;
+            i = data_index;
         }
         Ok(())
     }
@@ -488,6 +501,49 @@ mod tests {
         assert_eq!(
             encode(0, &[0x90, 60, 100, 62, 90]),
             vec![vec![0x2090_3C64], vec![0x2090_3E5A]]
+        );
+    }
+
+    #[test]
+    fn realtime_between_message_data_is_emitted_in_order() {
+        assert_eq!(
+            encode(0, &[0x90, 60, 0xF8, 100]),
+            vec![vec![0x10F8_0000], vec![0x2090_3C64]]
+        );
+        assert_eq!(
+            encode(0, &[0x90, 0xF8, 60, 0xFA, 100]),
+            vec![vec![0x10F8_0000], vec![0x10FA_0000], vec![0x2090_3C64]]
+        );
+        assert_eq!(
+            encode(0, &[0xF2, 0x10, 0xF8, 0x20]),
+            vec![vec![0x10F8_0000], vec![0x10F2_1020]]
+        );
+    }
+
+    #[test]
+    fn interleaved_realtime_keeps_running_status_and_sysex_behavior() {
+        let mut encoder = BytesToUmp::new(0);
+        let mut out = Vec::new();
+
+        encoder.encode(&[0x90, 60, 0xF8, 100], &mut out).unwrap();
+        // The second note omits its status byte; the clock is between its data bytes.
+        encoder.encode(&[62, 0xF8, 0x5A], &mut out).unwrap();
+        encoder.encode(&[0xF0, 1, 0xF8, 2, 0xF7], &mut out).unwrap();
+
+        let packets: Vec<_> = out
+            .iter()
+            .map(|packet| packet.as_slice().to_vec())
+            .collect();
+        assert_eq!(
+            packets,
+            vec![
+                vec![0x10F8_0000],
+                vec![0x2090_3C64],
+                vec![0x10F8_0000],
+                vec![0x2090_3E5A],
+                vec![0x10F8_0000],
+                vec![0x3002_0102, 0],
+            ]
         );
     }
 
