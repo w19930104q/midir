@@ -132,7 +132,11 @@ impl MidiInput {
         {
             Ok(p) => p,
             Err(()) => {
-                return Err(ConnectError::other("could not register JACK port", self));
+                return Err(ConnectError::mapped(
+                    ConnectErrorKind::PortCreationFailed,
+                    "could not register JACK port",
+                    self,
+                ));
             }
         };
 
@@ -175,7 +179,11 @@ impl MidiInput {
         {
             Ok(p) => p,
             Err(()) => {
-                return Err(ConnectError::other("could not register JACK port", self));
+                return Err(ConnectError::mapped(
+                    ConnectErrorKind::PortCreationFailed,
+                    "could not register JACK port",
+                    self,
+                ));
             }
         };
 
@@ -352,7 +360,11 @@ impl MidiOutput {
         {
             Ok(p) => p,
             Err(()) => {
-                return Err(ConnectError::other("could not register JACK port", self));
+                return Err(ConnectError::mapped(
+                    ConnectErrorKind::PortCreationFailed,
+                    "could not register JACK port",
+                    self,
+                ));
             }
         };
 
@@ -390,7 +402,11 @@ impl MidiOutput {
         {
             Ok(p) => p,
             Err(()) => {
-                return Err(ConnectError::other("could not register JACK port", self));
+                return Err(ConnectError::mapped(
+                    ConnectErrorKind::PortCreationFailed,
+                    "could not register JACK port",
+                    self,
+                ));
             }
         };
 

@@ -9,6 +9,86 @@ use errors::*;
 
 use crate::{backend, errors, Ignore, InitError};
 
+const ACTIVE_BACKEND: MidiBackend = if cfg!(target_os = "linux") {
+    if cfg!(feature = "jack") {
+        MidiBackend::Jack
+    } else {
+        MidiBackend::Alsa
+    }
+} else if cfg!(any(target_os = "macos", target_os = "ios")) {
+    if cfg!(feature = "jack") {
+        MidiBackend::Jack
+    } else {
+        MidiBackend::CoreMidi
+    }
+} else if cfg!(target_os = "windows") {
+    if cfg!(feature = "winrt") {
+        MidiBackend::WinRt
+    } else if cfg!(feature = "winmidi2") {
+        MidiBackend::WinMidi2
+    } else {
+        MidiBackend::WinMm
+    }
+} else if cfg!(target_arch = "wasm32") {
+    MidiBackend::WebMidi
+} else if cfg!(target_os = "android") {
+    MidiBackend::Android
+} else {
+    MidiBackend::Other
+};
+
+fn input_connect_error(
+    error: ConnectError<MidiInputImpl>,
+    port_id: Option<&str>,
+    connection_name: &str,
+) -> ConnectError<crate::common::MidiInput> {
+    let kind = error.kind();
+    let (info, imp) = error.into_parts();
+    let info = ConnectErrorInfo::new(
+        kind,
+        ACTIVE_BACKEND,
+        MidiDirection::Input,
+        port_id,
+        Some(connection_name),
+        info.source_message(),
+    );
+    ConnectError::with_info(kind, info, crate::common::MidiInput { imp })
+}
+
+#[cfg_attr(not(unix), allow(dead_code))]
+fn input_virtual_error(
+    error: ConnectError<MidiInputImpl>,
+    connection_name: &str,
+) -> ConnectError<crate::common::MidiInput> {
+    input_connect_error(error, None, connection_name)
+}
+
+fn output_connect_error(
+    error: ConnectError<MidiOutputImpl>,
+    port_id: Option<&str>,
+    connection_name: &str,
+) -> ConnectError<crate::common::MidiOutput> {
+    let kind = error.kind();
+    let (info, imp) = error.into_parts();
+    let info = ConnectErrorInfo::new(
+        kind,
+        ACTIVE_BACKEND,
+        MidiDirection::Output,
+        port_id,
+        Some(connection_name),
+        info.source_message(),
+    );
+    ConnectError::with_info(kind, info, crate::common::MidiOutput { imp })
+}
+
+#[cfg_attr(not(unix), allow(dead_code))]
+fn output_virtual_error(
+    error: ConnectError<MidiOutputImpl>,
+    connection_name: &str,
+) -> ConnectError<crate::common::MidiOutput> {
+    output_connect_error(error, None, connection_name)
+}
+
 /// Trait that abstracts over input and output ports.
 pub trait MidiIO {
     /// Type of an input or output port structure.
@@ -127,17 +207,10 @@ impl MidiInput {
     where
         F: FnMut(u64, &[u8], &mut T) + Send + 'static,
     {
+        let port_id = port.imp.id();
         match self.imp.connect(&port.imp, port_name, callback, data) {
             Ok(imp) => Ok(MidiInputConnection { imp }),
-            Err(imp) => {
-                let kind = imp.kind();
-                Err(ConnectError::new(
-                    kind,
-                    MidiInput {
-                        imp: imp.into_inner(),
-                    },
-                ))
-            }
+            Err(error) => Err(input_connect_error(error, Some(&port_id), port_name)),
         }
     }
 }
@@ -171,15 +244,7 @@ impl<T: Send> crate::ext::VirtualInput<T> for MidiInput {
     {
         match self.imp.create_virtual(port_name, callback, data) {
             Ok(imp) => Ok(MidiInputConnection { imp }),
-            Err(imp) => {
-                let kind = imp.kind();
-                Err(ConnectError::new(
-                    kind,
-                    MidiInput {
-                        imp: imp.into_inner(),
-                    },
-                ))
-            }
+            Err(error) => Err(input_virtual_error(error, port_name)),
         }
     }
 }
@@ -275,17 +340,10 @@ impl MidiOutput {
         port: &MidiOutputPort,
         port_name: &str,
     ) -> Result<MidiOutputConnection, ConnectError<MidiOutput>> {
+        let port_id = port.imp.id();
         match self.imp.connect(&port.imp, port_name) {
             Ok(imp) => Ok(MidiOutputConnection { imp }),
-            Err(imp) => {
-                let kind = imp.kind();
-                Err(ConnectError::new(
-                    kind,
-                    MidiOutput {
-                        imp: imp.into_inner(),
-                    },
-                ))
-            }
+            Err(error) => Err(output_connect_error(error, Some(&port_id), port_name)),
         }
     }
 }
@@ -314,15 +372,7 @@ impl crate::ext::VirtualOutput for MidiOutput {
     ) -> Result<MidiOutputConnection, ConnectError<MidiOutput>> {
         match self.imp.create_virtual(port_name) {
             Ok(imp) => Ok(MidiOutputConnection { imp }),
-            Err(imp) => {
-                let kind = imp.kind();
-                Err(ConnectError::new(
-                    kind,
-                    MidiOutput {
-                        imp: imp.into_inner(),
-                    },
-                ))
-            }
+            Err(error) => Err(output_virtual_error(error, port_name)),
         }
     }
 }

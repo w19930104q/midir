@@ -418,7 +418,8 @@ impl MidiInput {
                 close_java_device(env, &java_device);
                 Ok(())
             });
-            return Err(ConnectError::other(
+            return Err(ConnectError::mapped(
+                ConnectErrorKind::ConnectionFailed,
                 "could not open Android MIDI output port",
                 self,
             ));
@@ -496,7 +497,11 @@ impl MidiInput {
                 user_data
             })
             .map_err(|_| {
-                ConnectError::other("could not start Android input handler thread", self)
+                ConnectError::mapped(
+                    ConnectErrorKind::ThreadStartFailed,
+                    "could not start Android input handler thread",
+                    self,
+                )
             })?;
 
         Ok(MidiInputConnection {
@@ -519,7 +524,8 @@ impl MidiInput {
     where
         F: FnMut(u64, &[u8], &mut T) + Send + 'static,
     {
-        Err(ConnectError::other(
+        Err(ConnectError::mapped(
+            ConnectErrorKind::Unsupported,
             "virtual MIDI input ports are not supported on Android",
             self,
         ))
@@ -693,7 +699,8 @@ impl MidiOutput {
                 close_java_device(env, &java_device);
                 Ok(())
             });
-            return Err(ConnectError::other(
+            return Err(ConnectError::mapped(
+                ConnectErrorKind::ConnectionFailed,
                 "could not open Android MIDI input port",
                 self,
             ));
@@ -711,7 +718,8 @@ impl MidiOutput {
         self,
         _port_name: &str,
     ) -> Result<MidiOutputConnection, ConnectError<Self>> {
-        Err(ConnectError::other(
+        Err(ConnectError::mapped(
+            ConnectErrorKind::Unsupported,
             "virtual MIDI output ports are not supported on Android",
             self,
         ))

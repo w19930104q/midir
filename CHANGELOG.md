@@ -2,6 +2,9 @@
 
 All major changes to this project will be documented in this file.
 
+## Unreleased
+- Normalize connection errors across backends and add a thread-transferable error context while preserving the original client for retries
+
 ## [0.11.2] 2026-11-25
 - Add a Windows MIDI Services Preview backend (winmidi2 feature) ([#211](https://github.com/Boddlnagg/midir/pull/211) - thanks @Psychlist1972)
 - android: Update jni deps and API calls ([#212](https://github.com/Boddlnagg/midir/pull/212) - thanks @msub2)

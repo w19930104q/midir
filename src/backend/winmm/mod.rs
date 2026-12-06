@@ -260,12 +260,14 @@ impl MidiInput {
             )
         };
         if result == MMSYSERR_ALLOCATED {
-            return Err(ConnectError::other(
+            return Err(ConnectError::mapped(
+                ConnectErrorKind::DeviceBusy,
                 "could not create Windows MM MIDI input port (MMSYSERR_ALLOCATED)",
                 self,
             ));
         } else if result != MMSYSERR_NOERROR {
-            return Err(ConnectError::other(
+            return Err(ConnectError::mapped(
+                ConnectErrorKind::PortCreationFailed,
                 "could not create Windows MM MIDI input port",
                 self,
             ));
@@ -302,7 +304,8 @@ impl MidiInput {
                 )
             };
             if result != MMSYSERR_NOERROR {
-                return Err(ConnectError::other(
+                return Err(ConnectError::mapped(
+                    ConnectErrorKind::PortCreationFailed,
                     "could not initialize Windows MM MIDI input port (PrepareHeader)",
                     self,
                 ));
@@ -317,7 +320,8 @@ impl MidiInput {
                 )
             };
             if result != MMSYSERR_NOERROR {
-                return Err(ConnectError::other(
+                return Err(ConnectError::mapped(
+                    ConnectErrorKind::PortCreationFailed,
                     "could not initialize Windows MM MIDI input port (AddBuffer)",
                     self,
                 ));
@@ -332,7 +336,8 @@ impl MidiInput {
         let result = unsafe { midiInStart(in_handle) };
         if result != MMSYSERR_NOERROR {
             unsafe { midiInClose(in_handle) };
-            return Err(ConnectError::other(
+            return Err(ConnectError::mapped(
+                ConnectErrorKind::ConnectionFailed,
                 "could not start Windows MM MIDI input port",
                 self,
             ));
@@ -565,12 +570,14 @@ impl MidiOutput {
             )
         };
         if result == MMSYSERR_ALLOCATED {
-            return Err(ConnectError::other(
+            return Err(ConnectError::mapped(
+                ConnectErrorKind::DeviceBusy,
                 "could not create Windows MM MIDI output port (MMSYSERR_ALLOCATED)",
                 self,
             ));
         } else if result != MMSYSERR_NOERROR {
-            return Err(ConnectError::other(
+            return Err(ConnectError::mapped(
+                ConnectErrorKind::PortCreationFailed,
                 "could not create Windows MM MIDI output port",
                 self,
             ));

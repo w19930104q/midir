@@ -212,10 +212,17 @@ impl MidiInput {
             MidiInput::handle_input(packets, &mut *handler_data2.lock().unwrap())
         }) {
             Ok(p) => p,
-            Err(_) => return Err(ConnectError::other("error creating MIDI input port", self)),
+            Err(_) => {
+                return Err(ConnectError::mapped(
+                    ConnectErrorKind::PortCreationFailed,
+                    "error creating MIDI input port",
+                    self,
+                ))
+            }
         };
         if let Err(_) = iport.connect_source(&port.source) {
-            return Err(ConnectError::other(
+            return Err(ConnectError::mapped(
+                ConnectErrorKind::ConnectionFailed,
                 "error connecting MIDI input port",
                 self,
             ));
@@ -248,7 +255,13 @@ impl MidiInput {
             MidiInput::handle_input(packets, &mut *handler_data2.lock().unwrap())
         }) {
             Ok(p) => p,
-            Err(_) => return Err(ConnectError::other("error creating MIDI input port", self)),
+            Err(_) => {
+                return Err(ConnectError::mapped(
+                    ConnectErrorKind::PortCreationFailed,
+                    "error creating MIDI input port",
+                    self,
+                ))
+            }
         };
         Ok(MidiInputConnection {
             client: self.client,
@@ -365,7 +378,13 @@ impl MidiOutput {
     ) -> Result<MidiOutputConnection, ConnectError<MidiOutput>> {
         let oport = match self.client.output_port(port_name) {
             Ok(p) => p,
-            Err(_) => return Err(ConnectError::other("error creating MIDI output port", self)),
+            Err(_) => {
+                return Err(ConnectError::mapped(
+                    ConnectErrorKind::PortCreationFailed,
+                    "error creating MIDI output port",
+                    self,
+                ))
+            }
         };
         Ok(MidiOutputConnection {
             client: self.client,
@@ -380,7 +399,8 @@ impl MidiOutput {
         let vrt = match self.client.virtual_source(port_name) {
             Ok(p) => p,
             Err(_) => {
-                return Err(ConnectError::other(
+                return Err(ConnectError::mapped(
+                    ConnectErrorKind::PortCreationFailed,
                     "error creating virtual MIDI source",
                     self,
                 ))

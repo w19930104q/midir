@@ -169,9 +169,9 @@ impl ConnectionLease {
         client_name: &str,
         endpoint_device_id: &HSTRING,
         before_open: F,
-    ) -> Result<(ConnectionLease, i64), &'static str>
+    ) -> Result<(ConnectionLease, i64), (ConnectErrorKind, &'static str)>
     where
-        F: FnOnce(&MidiEndpointConnection) -> Result<i64, &'static str>,
+        F: FnOnce(&MidiEndpointConnection) -> Result<i64, (ConnectErrorKind, &'static str)>,
     {
         let key = connection_key(endpoint_device_id);
         let mut guard = SHARED.lock().unwrap_or_else(|e| e.into_inner());
@@ -180,7 +180,10 @@ impl ConnectionLease {
             let session = MidiSession::Create(&HSTRING::from(client_name))
                 .ok()
                 .flatten()
-                .ok_or("could not create a Windows MIDI Services session")?;
+                .ok_or((
+                    ConnectErrorKind::BackendUnavailable,
+                    "could not create a Windows MIDI Services session",
+                ))?;
             *guard = Some(SharedState {
                 session,
                 connections: HashMap::new(),
@@ -203,7 +206,10 @@ impl ConnectionLease {
         let connection = state
             .session
             .CreateEndpointConnection(endpoint_device_id)
-            .ok_or("could not create a connection to the endpoint")?;
+            .ok_or((
+                ConnectErrorKind::ConnectionFailed,
+                "could not create a connection to the endpoint",
+            ))?;
         let token = match before_open(&connection) {
             Ok(token) => token,
             Err(e) => {
@@ -213,7 +219,10 @@ impl ConnectionLease {
         };
         if !connection.Open() {
             disconnect(&state.session, &connection);
-            return Err("could not open the connection to the endpoint");
+            return Err((
+                ConnectErrorKind::ConnectionFailed,
+                "could not open the connection to the endpoint",
+            ));
         }
         state.connections.insert(
             key.clone(),
@@ -397,12 +406,16 @@ impl MidiInput {
         );
 
         let acquired = ConnectionLease::acquire(&self.client_name, &port.endpoint_device_id, |c| {
-            c.MessageReceived(&handler)
-                .map_err(|_| "could not listen for messages from the endpoint")
+            c.MessageReceived(&handler).map_err(|_error| {
+                (
+                    ConnectErrorKind::ConnectionFailed,
+                    "could not listen for messages from the endpoint",
+                )
+            })
         });
         let (lease, token) = match acquired {
             Ok(acquired) => acquired,
-            Err(msg) => return Err(ConnectError::other(msg, self)),
+            Err((kind, msg)) => return Err(ConnectError::mapped(kind, msg, self)),
         };
 
         Ok(MidiInputConnection {
@@ -586,7 +599,7 @@ impl MidiOutput {
             ConnectionLease::acquire(&self.client_name, &port.endpoint_device_id, |_| Ok(0));
         let (lease, _) = match acquired {
             Ok(acquired) => acquired,
-            Err(msg) => return Err(ConnectError::other(msg, self)),
+            Err((kind, msg)) => return Err(ConnectError::mapped(kind, msg, self)),
         };
         let max_words = lease
             .connection

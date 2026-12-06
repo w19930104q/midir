@@ -298,7 +298,8 @@ impl MidiInput {
         let trigger_fds = match self.init_trigger() {
             Ok(fds) => fds,
             Err(()) => {
-                return Err(ConnectError::other(
+                return Err(ConnectError::mapped(
+                    ConnectErrorKind::BackendUnavailable,
                     "could not create communication pipe for ALSA handler",
                     self,
                 ));
@@ -315,7 +316,8 @@ impl MidiInput {
         let c_port_name = match CString::new(port_name) {
             Ok(c_port_name) => c_port_name,
             Err(_) => {
-                return Err(ConnectError::other(
+                return Err(ConnectError::mapped(
+                    ConnectErrorKind::InvalidArgument,
                     "port_name must not contain null bytes",
                     self,
                 ))
@@ -325,7 +327,8 @@ impl MidiInput {
         let vport = match self.create_port(&c_port_name, queue_id) {
             Ok(vp) => vp,
             Err(_) => {
-                return Err(ConnectError::other(
+                return Err(ConnectError::mapped(
+                    ConnectErrorKind::PortCreationFailed,
                     "could not create ALSA input port",
                     self,
                 ));
@@ -340,7 +343,8 @@ impl MidiInput {
             port: vport,
         });
         if self.seq.as_ref().unwrap().subscribe_port(&sub).is_err() {
-            return Err(ConnectError::other(
+            return Err(ConnectError::mapped(
+                ConnectErrorKind::ConnectionFailed,
                 "could not create ALSA input subscription",
                 self,
             ));
@@ -370,7 +374,8 @@ impl MidiInput {
             Ok(handle) => handle,
             Err(_) => {
                 //unsafe { snd_seq_unsubscribe_port(self.seq.as_mut_ptr(), sub.as_ptr()) };
-                return Err(ConnectError::other(
+                return Err(ConnectError::mapped(
+                    ConnectErrorKind::ThreadStartFailed,
                     "could not start ALSA input handler thread",
                     self,
                 ));
@@ -397,7 +402,8 @@ impl MidiInput {
         let trigger_fds = match self.init_trigger() {
             Ok(fds) => fds,
             Err(()) => {
-                return Err(ConnectError::other(
+                return Err(ConnectError::mapped(
+                    ConnectErrorKind::BackendUnavailable,
                     "could not create communication pipe for ALSA handler",
                     self,
                 ));
@@ -409,7 +415,8 @@ impl MidiInput {
         let c_port_name = match CString::new(port_name) {
             Ok(c_port_name) => c_port_name,
             Err(_) => {
-                return Err(ConnectError::other(
+                return Err(ConnectError::mapped(
+                    ConnectErrorKind::InvalidArgument,
                     "port_name must not contain null bytes",
                     self,
                 ))
@@ -419,7 +426,8 @@ impl MidiInput {
         let vport = match self.create_port(&c_port_name, queue_id) {
             Ok(vp) => vp,
             Err(_) => {
-                return Err(ConnectError::other(
+                return Err(ConnectError::mapped(
+                    ConnectErrorKind::PortCreationFailed,
                     "could not create ALSA input port",
                     self,
                 ));
@@ -447,7 +455,8 @@ impl MidiInput {
             Ok(handle) => handle,
             Err(_) => {
                 //unsafe { snd_seq_unsubscribe_port(self.seq.as_mut_ptr(), sub.as_ptr()) };
-                return Err(ConnectError::other(
+                return Err(ConnectError::mapped(
+                    ConnectErrorKind::ThreadStartFailed,
                     "could not start ALSA input handler thread",
                     self,
                 ));
@@ -611,7 +620,8 @@ impl MidiOutput {
         let c_port_name = match CString::new(port_name) {
             Ok(c_port_name) => c_port_name,
             Err(_) => {
-                return Err(ConnectError::other(
+                return Err(ConnectError::mapped(
+                    ConnectErrorKind::InvalidArgument,
                     "port_name must not contain null bytes",
                     self,
                 ))
@@ -625,7 +635,8 @@ impl MidiOutput {
         ) {
             Ok(vport) => vport,
             Err(_) => {
-                return Err(ConnectError::other(
+                return Err(ConnectError::mapped(
+                    ConnectErrorKind::PortCreationFailed,
                     "could not create ALSA output port",
                     self,
                 ))
@@ -642,7 +653,8 @@ impl MidiOutput {
         sub.set_time_update(true);
         sub.set_time_real(true);
         if self.seq.as_ref().unwrap().subscribe_port(&sub).is_err() {
-            return Err(ConnectError::other(
+            return Err(ConnectError::mapped(
+                ConnectErrorKind::ConnectionFailed,
                 "could not create ALSA output subscription",
                 self,
             ));
@@ -663,7 +675,8 @@ impl MidiOutput {
         let c_port_name = match CString::new(port_name) {
             Ok(c_port_name) => c_port_name,
             Err(_) => {
-                return Err(ConnectError::other(
+                return Err(ConnectError::mapped(
+                    ConnectErrorKind::InvalidArgument,
                     "port_name must not contain null bytes",
                     self,
                 ))
@@ -677,7 +690,8 @@ impl MidiOutput {
         ) {
             Ok(vport) => vport,
             Err(_) => {
-                return Err(ConnectError::other(
+                return Err(ConnectError::mapped(
+                    ConnectErrorKind::PortCreationFailed,
                     "could not create ALSA output port",
                     self,
                 ))
